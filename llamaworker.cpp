@@ -380,6 +380,7 @@ std::string LlamaWorker::generate(const std::string prompt)
 {
     std::string response;
     Utf8Hold hold;
+    common_chat_input genInput;
 
     QElapsedTimer token_timer, timeout;
     token_timer.start();
@@ -394,11 +395,12 @@ std::string LlamaWorker::generate(const std::string prompt)
 
     std::string piece;
 
-    auto generationResult = [this](const std::string &response, bool v){
-        auto result = common_chat_parse(common_chat_input(response), v, mSyntax);
+    auto generationResult = [this](const common_chat_input &response, bool v){
+        auto result = common_chat_parse(response, v, mSyntax);
+        qDebug() << result.reasoning_content.length() << result.content.length();
         emit sendReasoning(QString::fromStdString(result.reasoning_content).trimmed());
         emit sendContent(QString::fromStdString(result.content).trimmed());
-};
+    };
 
     int tokens = 0;
     timeout.start();
@@ -415,7 +417,10 @@ std::string LlamaWorker::generate(const std::string prompt)
         const int n = llama_token_to_piece(mVocab, new_token, buf, sizeof(buf), 0, true);
         if(n < 0){
             qWarning("need more n");
+        }else{
+            genInput.append(std::string(buf, n), new_token);
         }
+
         piece = hold.append(buf, n);
         if(!piece.empty()){
             emit sendPiece(QString::fromStdString(piece));
@@ -427,7 +432,7 @@ std::string LlamaWorker::generate(const std::string prompt)
 
             mContextProgress = 100. * n_cur / mParams.context;
 
-            generationResult(response, true);
+            generationResult(genInput, true);
 
             mGenSpeed = token_timer.elapsed() > 0? 1000. * tokens / token_timer.elapsed() : 0;
             emit sendStatistics(mPrefillSpeed, mGenSpeed);
@@ -457,7 +462,7 @@ std::string LlamaWorker::generate(const std::string prompt)
         emit sendMessage(QString::fromStdString(response));
     }
 
-    generationResult(response, false);
+    generationResult(genInput, false);
 
     if(mStop.load()){
         emit stopGenerated();
