@@ -324,6 +324,7 @@ void LlamaWorker::addNewMessage(QString system_prompt, QString user)
 
     mSyntax = common_chat_parser_params(params);
     mSyntax.parser = params.parser;
+    mSyntax.generation_prompt = common_chat_input_tokenize(mVocab, params.generation_prompt);
 
     auto previous_size = mPreviousFormatted.size();
     if(previous_size > formatted.size() ||
