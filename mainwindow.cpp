@@ -542,11 +542,6 @@ void MainWindow::on_tbtConfig_clicked()
 
 void MainWindow::on_pbNewSession_clicked()
 {
-    if(mWorker && mWorker->isGen()){
-        onSendStatus("Still working. wait...", false);
-        return;
-    }
-
     DialogSession dlg;
     if(dlg.exec()){
         auto name = dlg.sessionName();
@@ -558,7 +553,8 @@ void MainWindow::on_pbNewSession_clicked()
         int row = mTabModel.rowCount() - 1;
         ui->lvTabs->setCurrentIndex(mTabModel.index(row, 0));
         addNewSession(std::move(c));
-        if(mWorker)
+        // while generating: don't touch worker, context is synced in onGenerationFinished
+        if(mWorker && !mWorker->isGen())
             QMetaObject::invokeMethod(mWorker.get(), "clearMessage", Qt::QueuedConnection);
         saveSettings();
     }
@@ -709,6 +705,9 @@ void MainWindow::onGenerationFinished()
         item->generationFinished();
         saveSettings();
     }
+    // new session created during generation: load its own (empty) context
+    if(mCurrentSessionId != mSessionId && mChatWidgets.count(mCurrentSessionId))
+        loadItem(mCurrentSessionId);
 }
 
 void MainWindow::on_pbClearAll_clicked()
