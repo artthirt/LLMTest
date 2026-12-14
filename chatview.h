@@ -93,6 +93,8 @@ private:
     int mGap{4};
     int mContentWidth{};
     int mContentHeight{};
+    void applyScrollBarStyle();
+
     QColor mBackground{Qt::darkGray};
     bool mLeapToBottom{true};
     float mEmptySpaceMessage{1./8.};

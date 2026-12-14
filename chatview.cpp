@@ -30,6 +30,44 @@ ChatView::ChatView(QWidget *parent): QAbstractScrollArea(parent)
 
     auto *v = verticalScrollBar();
     v->setSingleStep(10);
+
+    applyScrollBarStyle();
+}
+
+void ChatView::applyScrollBarStyle()
+{
+    const QString track  = mBackground.darker(125).name();
+    const QString handle = mBackground.lighter(160).name();
+    const QString hover  = mBackground.lighter(200).name();
+
+    auto styleFor = [&](const char *orient, bool vertical)
+    {
+        return QStringLiteral(R"(
+            QScrollBar:%1 {
+                background: %2;
+                border: none;
+                margin: 0;
+                %3: 9px;
+            }
+            QScrollBar::handle:%1 {
+                background: %4;
+                min-%5: 32px;
+                border-radius: 4px;
+            }
+            QScrollBar::handle:%1:hover { background: %6; }
+            QScrollBar::add-line:%1, QScrollBar::sub-line:%1 {
+                width: 0; height: 0; border: none; background: none;
+            }
+            QScrollBar::add-page:%1, QScrollBar::sub-page:%1 { background: none; }
+        )")
+            .arg(orient, track)
+            .arg(vertical ? "width" : "height", handle)
+            .arg(vertical ? "height" : "width")
+            .arg(hover);
+    };
+
+    verticalScrollBar()->setStyleSheet(styleFor("vertical", true));
+    horizontalScrollBar()->setStyleSheet(styleFor("horizontal", false));
 }
 
 ChatView::~ChatView()
@@ -62,6 +100,7 @@ void ChatView::setContentStyle(const Style &s)
 void ChatView::setBackgroundColor(QColor c)
 {
     mBackground = c;
+    applyScrollBarStyle();
     relayout();
 }
 
@@ -398,6 +437,7 @@ void ChatView::setFromJsonStyle(const QJsonObject &obj, bool _relayout)
     if(obj.contains("background")){
         mBackground = QColor(obj["background"].toString());
         qDebug() << mBackground;
+        applyScrollBarStyle();
     }
 
     if(_relayout)
