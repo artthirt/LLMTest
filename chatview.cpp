@@ -424,7 +424,7 @@ void ChatView::setFromJsonStyle(const QJsonObject &obj, bool _relayout)
         s.background = QColor(o["background"].toString());
         s.textColor = QColor(o["textColor"].toString());
         s.bold = o["bold"].toBool();
-        s.italic = o["background"].toBool();
+        s.italic = o["italic"].toBool();
         return s;
     };
 
