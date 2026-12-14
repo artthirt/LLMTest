@@ -13,8 +13,6 @@
 
 class LlamaWorker;
 
-class QTextEdit;
-
 QT_BEGIN_NAMESPACE
 namespace Ui {
 class MainWindow;
@@ -85,8 +83,6 @@ private:
     int64_t mSessionId{};
     uint64_t mSendEpoch{};
 
-    //QTextEdit *mTextEdit{};
-
     QTimer mTimer;
     bool mIsLoading{};
     int mLoadingCnt{};
@@ -111,12 +107,6 @@ private:
 
     void parseStyleBa(const QByteArray &ba);
     QByteArray styleBa() const;
-
-    void makeToolButton(QWidget *widget,
-                        const QString &text,
-                        std::function<void()> fun,
-                        const QString &tooltip,
-                        int X);
 
     void setUserStyle(const Style &s);
     Style userStyle() const;

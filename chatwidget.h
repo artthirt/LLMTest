@@ -6,8 +6,6 @@
 #include "chatview.h"
 #include "llamaworker.h"
 
-class QToolButton;
-
 namespace Ui {
 class ChatWidget;
 }
@@ -20,7 +18,6 @@ public:
     explicit ChatWidget(QWidget *parent = nullptr);
     ~ChatWidget();
 
-    ChatView& chat()   { return mChatView; }
     Content& content() { return mContent; }
 
     void addContent(Content&& c);
@@ -58,12 +55,6 @@ private:
     ChatView mChatView;
     int mChatReasoningId{-1};
     int mChatContentId{-1};
-
-    void makeToolButton(QWidget *widget,
-                        const QString &text,
-                        std::function<void()> fun,
-                        const QString &tooltip,
-                        int X);
 };
 
 #endif // CHATWIDGET_H

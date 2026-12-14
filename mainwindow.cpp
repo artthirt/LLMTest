@@ -11,8 +11,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
-#include <QTextEdit>
-#include <QTextCursor>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QMessageBox>
@@ -82,9 +80,6 @@ MainWindow::MainWindow(QWidget *parent)
 
     ui->pbProgress->setVisible(false);
 
-    //mTextEdit = new QTextEdit;
-    //ui->vlTextEdit->addWidget(mTextEdit);
-    //ui->vlTextEdit->addWidget(&mChatView);
     ui->pteMsg->installEventFilter(this);
 
     ui->mainSplitter->setSizes({700, 100});
@@ -233,13 +228,6 @@ MainWindow::MainWindow(QWidget *parent)
     ui->lvTabs->setStyleSheet(style);
 
     ui->swChats->setStyleSheet("background: transparent; border-radius: 5px;");
-
-    // makeToolButton(mTextEdit, "❌", [this](){
-    //     if(mWorker){
-    //         mWorker->clearMessage();
-    //     }
-    //     mTextEdit->clear();
-    // }, "Clear", 0);
 }
 
 MainWindow::~MainWindow()
@@ -321,18 +309,6 @@ void MainWindow::on_pbUnload_clicked()
 
 void MainWindow::onSendStatus(QString msg, bool ok)
 {
-    QString html, font;
-    if(ok){
-        font = "<span style='color:green;'>[System]> %1</span><br>";
-    }else{
-        font = "<span style='color:red;'>[System]> %1</span><br>";
-    }
-    html = font.arg(msg);
-    //mCurrentContent[mSessionId].insertHtml(html);
-    if(mSessionId == mCurrentSessionId){
-        //mTextEdit->moveCursor(QTextCursor::End);
-        //mTextEdit->insertHtml(html);
-    }
     ui->statusbar->setStyleSheet(ok? "color: green;" : "color: red;");
     ui->statusbar->showMessage(msg);
 }
@@ -341,11 +317,6 @@ void MainWindow::onSendPiece(QString piece)
 {
     if(mWorker){
         mContextIndicator.setProgress(mWorker->contextProgress());
-    }
-    //mCurrentContent[mSessionId].insertPlainText(piece);
-    if(mCurrentSessionId == mSessionId){
-        //mTextEdit->moveCursor(QTextCursor::End);
-        //mTextEdit->insertPlainText(piece);
     }
 }
 
@@ -490,55 +461,6 @@ void MainWindow::loadItem(int64_t sessId)
     mCurrentSessionId = sessId;
     mStore->setLastActive(sessId);
     freeOtherPages(sessId);
-}
-
-void MainWindow::makeToolButton(QWidget *widget,
-                                const QString &text, std::function<void ()> fun,
-                                const QString &tooltip, int X)
-{
-    auto *button = new QToolButton(widget);
-    button->setText(text);
-    // button->setIcon(style()->standardIcon(
-    //     QStyle::SP_MessageBoxInformation));
-    button->setToolTip(tooltip);
-    button->setAutoRaise(true);
-    button->setFixedSize(24, 24);
-
-    button->setStyleSheet(R"(
-    QToolButton {
-        background: transparent;
-        border: none;
-    }
-    QToolButton:hover {
-        background: rgba(128, 128, 128, 40);
-        border-radius: 4px;
-    }
-    QToolButton:pressed {
-        background: rgba(128, 128, 128, 80);
-    }
-)");
-
-    QObject::connect(button, &QToolButton::clicked, this, [this, fun]() {
-        // Your action here
-        if(fun){
-            fun();
-        }
-    });
-
-    auto updatePosition = [widget, button, X]() {
-        button->move(widget->width() - button->width() - 8 - X, 4);
-        button->raise();
-    };
-
-    // QObject::connect(plainTextEdit, &QTextEdit::textChanged,
-    //                  this, updatePosition); // Optional; not needed for resizing.
-
-    auto *filter = new ResizeEventFilter(
-        widget, updatePosition);
-
-    widget->installEventFilter(filter);
-
-    updatePosition();
 }
 
 void MainWindow::setUserStyle(const Style &s)
