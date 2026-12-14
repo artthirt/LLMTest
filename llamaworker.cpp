@@ -100,12 +100,14 @@ std::map<QString, ggml_backend_dev_t> LlamaWorker::getDevicesIdByName() const
 void LlamaWorker::swapContext(std::vector<common_chat_msg> &messages)
 {
     std::lock_guard<std::mutex> lk(mMsgMutex);
+    ++mCtxEpoch;
     std::swap(mMessages, messages);
 }
 
 void LlamaWorker::setContext(const std::vector<common_chat_msg> &messages)
 {
     std::lock_guard<std::mutex> lk(mMsgMutex);
+    ++mCtxEpoch;
     mMessages = messages;
     mPreviousFormatted.clear();
     qDebug() << "setContext";
@@ -256,6 +258,7 @@ void LlamaWorker::releaseModel()
 void LlamaWorker::clearMessage()
 {
     std::lock_guard<std::mutex> lk(mMsgMutex);
+    ++mCtxEpoch;
     mMessages = {};
     mPreviousFormatted.clear();
     qDebug() << "Clear Messages";
@@ -297,8 +300,12 @@ void LlamaWorker::addNewMessage(QString system_prompt, QString user)
     mIsGen.exchange(true);
     mStop.exchange(false);
 
+    uint64_t epoch{};
+    size_t mark{};
     {
         std::lock_guard<std::mutex> lk(mMsgMutex);
+        epoch = mCtxEpoch;
+        mark = mMessages.size();
         if(!system_prompt.isEmpty() && mMessages.empty()){
             common_chat_msg msg;
             msg.role = "system";
@@ -310,28 +317,69 @@ void LlamaWorker::addNewMessage(QString system_prompt, QString user)
         msg.role = "user";
         msg.content = user.toStdString();
         mMessages.push_back(std::move(msg));
-
-        inputs.messages = mMessages;
     }
     inputs.add_generation_prompt = true;
     inputs.use_jinja = true;
     inputs.enable_thinking = mUseThinking;
     inputs.reasoning_format = COMMON_REASONING_FORMAT_AUTO;
 
-    common_chat_params params;
+    // keep the prompt inside the context window: drop oldest turns until it fits
+    const size_t margin = std::min<size_t>(256, std::max<size_t>(mParams.context / 8, 1));
+    const size_t budget = mParams.context > margin ? mParams.context - margin : 1;
 
-    try{
-        params = common_chat_templates_apply(mChatTemplates.get(), inputs);
-    }catch(const std::exception &e){
-        emit sendStatus(QString("Failed to apply chat templates %1")
-                            .arg(QString::fromLatin1(e.what())), false);
+    common_chat_params params;
+    std::string formatted;
+    bool applyFailed = false;
+    while(true){
+        {
+            std::lock_guard<std::mutex> lk(mMsgMutex);
+            inputs.messages = mMessages;
+        }
+        try{
+            params = common_chat_templates_apply(mChatTemplates.get(), inputs);
+        }catch(const std::exception &e){
+            emit sendStatus(QString("Failed to apply chat templates %1")
+                                .arg(QString::fromLatin1(e.what())), false);
+            applyFailed = true;
+            break;
+        }
+
+        formatted = params.prompt.str();
+
+        const int ntok = -llama_tokenize(mVocab, formatted.data(), formatted.size(),
+                                         nullptr, 0, true, true);
+        if(ntok <= 0 || (size_t)ntok <= budget)
+            break;
+
+        // drop the oldest user/assistant pair and retry; never touch the current message
+        bool dropped = false;
+        {
+            std::lock_guard<std::mutex> lk(mMsgMutex);
+            const size_t start = (!mMessages.empty() && mMessages.front().role == "system") ? 1 : 0;
+            if(mMessages.size() >= start + 3){
+                mMessages.erase(mMessages.begin() + start, mMessages.begin() + start + 2);
+                mPreviousFormatted.clear();
+                dropped = true;
+            }
+        }
+        if(!dropped){
+            emit sendStatus("Prompt exceeds the context window", false);
+            break;
+        }
+    }
+
+    if(applyFailed){
+        // roll back this turn's messages so the context stays consistent
+        {
+            std::lock_guard<std::mutex> lk(mMsgMutex);
+            if(mCtxEpoch == epoch && mMessages.size() >= mark)
+                mMessages.resize(mark);
+        }
         mIsGen.exchange(false);
         emit generateFinished();
         emit stopGenerated();
         return;
     }
-
-    auto formatted = params.prompt.str();
 
     mSyntax = common_chat_parser_params(params);
     mSyntax.parser = params.parser;
@@ -356,31 +404,40 @@ void LlamaWorker::addNewMessage(QString system_prompt, QString user)
 
     {
         std::lock_guard<std::mutex> lk(mMsgMutex);
-        if(!response.empty()){
+        if(response.empty() || mCtxEpoch != epoch){
+            // prefill failed/stopped, or the context was replaced mid-generation:
+            // invalidate KV tracking so the next turn re-prefills from scratch
+            if(!response.empty())
+                emit sendStatus("Context changed during generation", false);
+            llama_memory_clear(llama_get_memory(mCtx), true);
+            mPreviousFormatted.clear();
+        }else{
             common_chat_msg assistant{};
             assistant.role = "assistant";
             assistant.content = response;
             mMessages.push_back(std::move(assistant));
-        }
 
-        common_chat_templates_inputs history_inputs;
-        history_inputs.messages = mMessages;
-        history_inputs.use_jinja = true;
-        history_inputs.enable_thinking = mUseThinking;
+            common_chat_templates_inputs history_inputs;
+            history_inputs.messages = mMessages;
+            history_inputs.use_jinja = true;
+            history_inputs.enable_thinking = mUseThinking;
 
-        try{
-            mPreviousFormatted = common_chat_templates_apply(mChatTemplates.get(), history_inputs).prompt.str();
-        }catch(const std::exception &e){
-            emit sendStatus(QString("Failed to format conversation history %1")
-                                .arg(QString::fromLatin1(e.what())), false);
-            mIsGen.exchange(false);
-            emit generateFinished();
-            return;
+            try{
+                mPreviousFormatted = common_chat_templates_apply(mChatTemplates.get(), history_inputs).prompt.str();
+            }catch(const std::exception &e){
+                emit sendStatus(QString("Failed to format conversation history %1")
+                                    .arg(QString::fromLatin1(e.what())), false);
+                mIsGen.exchange(false);
+                emit generateFinished();
+                return;
+            }
         }
     }
 
     mIsGen.exchange(false);
     emit generateFinished();
+    if(response.empty())
+        emit stopGenerated();   // generate() skips this when prefill fails early
 }
 
 void LlamaWorker::stopGenerate()
@@ -426,6 +483,10 @@ std::string LlamaWorker::generate(const std::string prompt)
     timeout.start();
     token_timer.start();
     while(!mStop.load()){
+        if(n_cur >= mParams.context){
+            emit sendStatus("Context limit reached", false);
+            break;
+        }
         llama_token new_token = llama_sampler_sample(mSmpl, mCtx, -1);
         if(llama_vocab_is_eog(mVocab, new_token)){
             break;
@@ -464,6 +525,10 @@ std::string LlamaWorker::generate(const std::string prompt)
         mBatch.logits[0] = 1;
 
         int ret = llama_decode(mCtx, mBatch);
+        if(ret == 1){   // no KV slot left: the context window is full
+            emit sendStatus("Context limit reached", false);
+            break;
+        }
         if(ret != 0){
             emit sendStatus("Error generate new token", false);
             break;
@@ -511,6 +576,8 @@ bool LlamaWorker::stage_prefill(const std::string& prompt, llama_token& n_prompt
     llama_tokenize(mVocab, prompt.data(), prompt.size(), prompt_tokens.data(), prompt_tokens.size(), true, true);
 
     while(prompt_offset < n_prompt_tokens){
+        if(mStop.load())
+            return false;   // stopped during prefill; caller invalidates the KV cache
         const int n_tokens = std::min(n_batch, n_prompt_tokens - prompt_offset);
         mBatch.n_tokens = 0;
         for(int i = 0; i < n_tokens; ++i){

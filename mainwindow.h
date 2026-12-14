@@ -79,6 +79,7 @@ private:
     CircularProgress mContextIndicator;
     int64_t mCurrentSessionId{};
     int64_t mSessionId{};
+    uint64_t mSendEpoch{};
 
     //QTextEdit *mTextEdit{};
 

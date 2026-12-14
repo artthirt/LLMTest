@@ -236,6 +236,7 @@ void MainWindow::sendMessage()
     auto sys = mDlgConfig.systemPrompt();
 
     mSessionId = mCurrentSessionId;
+    mSendEpoch = mWorker->contextEpoch();
 
     onAppendMessage(msg);
 
@@ -701,12 +702,16 @@ void MainWindow::onGenerationFinished()
     if(!mChatWidgets.count(mSessionId)) return;
     auto *item = mChatWidgets.at(mSessionId);
     if(item){
-        item->content().context = mWorker->context();
+        // skip the context sync if it was replaced mid-generation (epoch mismatch)
+        if(mWorker->contextEpoch() == mSendEpoch)
+            item->content().context = mWorker->context();
         item->generationFinished();
         saveSettings();
     }
-    // new session created during generation: load its own (empty) context
-    if(mCurrentSessionId != mSessionId && mChatWidgets.count(mCurrentSessionId))
+    // new session created during generation: load its own (empty) context;
+    // if a queued generation is already running, its generateFinished retries this
+    if(mCurrentSessionId != mSessionId && mChatWidgets.count(mCurrentSessionId) &&
+       !mWorker->isGen())
         loadItem(mCurrentSessionId);
 }
 

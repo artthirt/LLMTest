@@ -159,6 +159,12 @@ public:
         return mMessages;
     }
 
+    // bumped whenever the context is replaced externally (set/clear/swap)
+    uint64_t contextEpoch() const {
+        std::lock_guard<std::mutex> lk(mMsgMutex);
+        return mCtxEpoch;
+    }
+
 signals:
     void loadingProgress(float);
     void sendStatus(QString, bool ok);
@@ -203,6 +209,7 @@ private:
     std::atomic_bool mStop;
     std::atomic_bool mIsGen;
     mutable std::mutex mMsgMutex;
+    uint64_t mCtxEpoch{0};
     float mPrefillSpeed{};
     float mGenSpeed{};
     std::atomic<float> mContextProgress{0.f};
