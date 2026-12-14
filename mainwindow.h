@@ -101,6 +101,8 @@ private:
     void updateTabs();
 
     void loadItem(int64_t sessId);
+    void clearSession(int64_t sessId);
+    void promptRenameSession(const QModelIndex &index);
     ChatWidget* ensurePage(int64_t sessId);
     void freePage(int64_t sessId);
     void freeOtherPages(int64_t keepId);

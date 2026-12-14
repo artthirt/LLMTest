@@ -44,10 +44,7 @@ public:
 
     void generationFinished();
 
-    void setClearEnabled(bool enabled);
-
-signals:
-    void clearContent(int64_t sessId);
+    void clearConversation();
 
 public slots:
     void onSendReasoning(QString text);
@@ -55,7 +52,6 @@ public slots:
 
 private:
     Ui::ChatWidget *ui;
-    QToolButton *mClearBtn{};
     int mIndexW{-1};
 
     Content mContent;

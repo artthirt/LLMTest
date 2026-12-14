@@ -13,27 +13,7 @@ ChatWidget::ChatWidget(QWidget *parent)
 
     auto *v = layout(); //new QVBoxLayout;
     //setLayout(v);
-    auto tbt = new QToolButton();
-    tbt->setText("🧹");
-    tbt->setToolTip("Clear");
-    tbt->setFixedSize(24, 24);
-    mClearBtn = tbt;
-
-    connect(tbt, &QToolButton::clicked, this, [this](){
-        mChatView.clearContent();
-        mContent.json = {};
-        mContent.context = {};
-        emit clearContent(mContent.sess_id);
-    });
-
-    v->addWidget(tbt);
     v->addWidget(&mChatView);
-
-    // makeToolButton(this, "🧹", [this](){
-    //     mChatView.clearContent();
-    //     mContent.json = {};
-    //     mContent.context = {};
-    // }, "Clear", 0);
 }
 
 ChatWidget::~ChatWidget()
@@ -116,10 +96,11 @@ void ChatWidget::generationFinished()
     mContent.json = mChatView.toJsonBA();
 }
 
-void ChatWidget::setClearEnabled(bool enabled)
+void ChatWidget::clearConversation()
 {
-    if(mClearBtn)
-        mClearBtn->setEnabled(enabled);
+    mChatView.clearContent();
+    mContent.json = {};
+    mContent.context = {};
 }
 
 void ChatWidget::onSendReasoning(QString text)

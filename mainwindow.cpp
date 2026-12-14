@@ -5,6 +5,7 @@
 #include <QDialog>
 #include <QFileDialog>
 #include <QColorDialog>
+#include <QMenu>
 #include <QSettings>
 #include <QCoreApplication>
 #include <QFile>
@@ -210,6 +211,23 @@ MainWindow::MainWindow(QWidget *parent)
 
     connect(delegate, &CloseButtonDelegate::closeRequested, this, &MainWindow::onCloseItemRequested);
 
+    ui->lvTabs->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(ui->lvTabs, &QListView::customContextMenuRequested, this, [this](const QPoint &pos){
+        const QModelIndex idx = ui->lvTabs->indexAt(pos);
+        if(!idx.isValid()) return;
+
+        QMenu menu(this);
+        QAction *aRename = menu.addAction("Rename...");
+        menu.addSeparator();
+        QAction *aClear = menu.addAction("Clear conversation");
+        QAction *aClose = menu.addAction("Close");
+
+        const QAction *sel = menu.exec(ui->lvTabs->viewport()->mapToGlobal(pos));
+        if(sel == aRename)         promptRenameSession(idx);
+        else if(sel == aClear)     clearSession(idx.data(SessionStore::IdRole).toLongLong());
+        else if(sel == aClose)     onCloseItemRequested(idx);
+    });
+
     ui->gridLayout->addWidget(&mContextIndicator, 1, 2);
 
     ui->lvTabs->setStyleSheet(style);
@@ -272,9 +290,6 @@ void MainWindow::sendMessage()
     QMetaObject::invokeMethod(mWorker.get(), "addNewMessage", Qt::QueuedConnection,
                               Q_ARG(QString, sys),
                               Q_ARG(QString, msg));
-
-    if(auto it = mPages.find(mSessionId); it != mPages.end() && it.value())
-        it.value()->setClearEnabled(false);
 
     ui->pteMsg->clear();
 
@@ -588,6 +603,11 @@ void MainWindow::on_pbNewSession_clicked()
 
 void MainWindow::on_lvTabs_doubleClicked(const QModelIndex &index)
 {
+    promptRenameSession(index);
+}
+
+void MainWindow::promptRenameSession(const QModelIndex &index)
+{
     if(!index.isValid()) return;
 
     const int64_t sessId = index.data(SessionStore::IdRole).toLongLong();
@@ -597,6 +617,21 @@ void MainWindow::on_lvTabs_doubleClicked(const QModelIndex &index)
         if(auto it = mPages.find(sessId); it != mPages.end() && it.value())
             it.value()->content().caption = dlg.sessionName();
     }
+}
+
+void MainWindow::clearSession(int64_t sessId)
+{
+    if(mWorker && mWorker->isGen()){
+        onSendStatus("Still working. wait...", false);
+        return;
+    }
+
+    mStore->saveView(sessId, {});
+    mStore->saveContext(sessId, {});
+    if(auto it = mPages.find(sessId); it != mPages.end() && it.value())
+        it.value()->clearConversation();
+    if(mCurrentSessionId == sessId && mWorker)
+        QMetaObject::invokeMethod(mWorker.get(), "clearMessage", Qt::QueuedConnection);
 }
 
 void MainWindow::onCloseItemRequested(const QModelIndex &index)
@@ -650,17 +685,6 @@ ChatWidget* MainWindow::ensurePage(int64_t sessId)
 
     const auto pageId = ui->swChats->addWidget(cw);
     cw->setIndexW(pageId);
-
-    connect(cw, &ChatWidget::clearContent, this, [this, sessId](){
-        mStore->saveView(sessId, {});
-        mStore->saveContext(sessId, {});
-        if(mCurrentSessionId != sessId || !mWorker) return;
-        if(mWorker->isGen()){
-            onSendStatus("Still working. wait...", false);
-            return;
-        }
-        QMetaObject::invokeMethod(mWorker.get(), "clearMessage", Qt::QueuedConnection);
-    });
 
     mPages.insert(sessId, cw);
     return cw;
@@ -742,7 +766,6 @@ void MainWindow::onGenerationFinished()
     const auto it = mPages.constFind(mSessionId);
     if(it != mPages.constEnd() && it.value()){
         auto *item = it.value();
-        item->setClearEnabled(true);
         // skip the context sync if it was replaced mid-generation (epoch mismatch)
         if(mWorker->contextEpoch() == mSendEpoch)
             item->content().context = mWorker->context();
