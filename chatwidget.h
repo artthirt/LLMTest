@@ -6,6 +6,8 @@
 #include "chatview.h"
 #include "llamaworker.h"
 
+class QToolButton;
+
 namespace Ui {
 class ChatWidget;
 }
@@ -42,6 +44,8 @@ public:
 
     void generationFinished();
 
+    void setClearEnabled(bool enabled);
+
 signals:
     void clearContent(int64_t sessId);
 
@@ -51,6 +55,7 @@ public slots:
 
 private:
     Ui::ChatWidget *ui;
+    QToolButton *mClearBtn{};
     int mIndexW{-1};
 
     Content mContent;

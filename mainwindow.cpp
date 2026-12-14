@@ -6,7 +6,10 @@
 #include <QFileDialog>
 #include <QColorDialog>
 #include <QSettings>
+#include <QCoreApplication>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QTextEdit>
 #include <QTextCursor>
 #include <QLineEdit>
@@ -42,6 +45,29 @@ public:
 private:
     QString mName{"New Session"};
 };
+
+static QVector<StoredMsg> toStored(const std::vector<common_chat_msg> &v)
+{
+    QVector<StoredMsg> out;
+    out.reserve(int(v.size()));
+    for(const auto &m: v)
+        out.append(StoredMsg{QString::fromStdString(m.role),
+                             QString::fromStdString(m.content)});
+    return out;
+}
+
+static std::vector<common_chat_msg> fromStored(const QVector<StoredMsg> &v)
+{
+    std::vector<common_chat_msg> out;
+    out.reserve(v.size());
+    for(const auto &m: v){
+        common_chat_msg msg;
+        msg.role = m.role.toStdString();
+        msg.content = m.content.toStdString();
+        out.push_back(std::move(msg));
+    }
+    return out;
+}
 
 /////////////////////////////
 
@@ -119,7 +145,10 @@ MainWindow::MainWindow(QWidget *parent)
         ui->pbProgress->setValue(val * 100);
     }, Qt::QueuedConnection);
 
-    ui->lvTabs->setModel(&mTabModel);
+    mStore = std::make_unique<SessionStore>(
+        QCoreApplication::applicationDirPath() + "/sessions");
+
+    ui->lvTabs->setModel(mStore.get());
 
     loadSettings();
 
@@ -218,7 +247,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 
 void MainWindow::sendMessage()
 {
-    if(mChatWidgets.empty()) return;
+    if(!mStore || mStore->empty()) return;
 
     if(!mWorker) return;
     if(mWorker->isGen()){
@@ -243,6 +272,9 @@ void MainWindow::sendMessage()
     QMetaObject::invokeMethod(mWorker.get(), "addNewMessage", Qt::QueuedConnection,
                               Q_ARG(QString, sys),
                               Q_ARG(QString, msg));
+
+    if(auto it = mPages.find(mSessionId); it != mPages.end() && it.value())
+        it.value()->setClearEnabled(false);
 
     ui->pteMsg->clear();
 
@@ -318,13 +350,11 @@ void MainWindow::onAppendMessage(const QString &msg)
         onSendStatus("Message is empty", false);
         return;
     }
-    if(!mChatWidgets.count(mCurrentSessionId)) return;
+    auto *cw = ensurePage(mCurrentSessionId);
+    if(!cw) return;
 
-    //auto res = "<span style='color:#aea;'><i>[User]> " + msg + "</i></span><br>";
-    //mTextEdit->moveCursor(QTextCursor::End);
-    //mTextEdit->insertHtml(res);
-    mChatWidgets.at(mCurrentSessionId)->addUser(msg);
-    //mCurrentContent[mSessionId].insertHtml(res);
+    cw->addUser(msg);
+    mStore->saveView(mCurrentSessionId, cw->content().json);
 }
 
 void MainWindow::on_pbSend_clicked()
@@ -336,95 +366,115 @@ void MainWindow::loadSettings()
 {
     mDlgConfig.settings()->remove("tabs_list_v");
 
-    auto tabsList = mDlgConfig.settings()->value("tabs_list_v2").toList();
+    if(!mStore->hasIndex()){
+        auto tabsList = mDlgConfig.settings()->value("tabs_list_v2").toList();
+        if(!tabsList.isEmpty()){
+            QList<SessionData> list;
+            for(const auto &v: tabsList){
+                const auto c = v.value<Content>();
+                SessionData d;
+                d.id = c.sess_id;
+                d.caption = c.caption;
+                d.view = c.json;
+                d.context = toStored(c.context);
+                list.append(d);
+            }
+            mStore->importSessions(list);
 
-    auto styleBa = mDlgConfig.settings()->value("chat_style").toByteArray();
-
-    int64_t firstSId{-1};
-    for(const auto &v: tabsList){
-        auto c = v.value<Content>();
-        if(firstSId < 0){
-            firstSId = c.sess_id;
+            // one-time backup of the legacy INI, then drop the bloated key
+            const QString ini = mDlgConfig.settings()->fileName();
+            mDlgConfig.settings()->sync();
+            QFile::remove(ini + ".bak");
+            QFile::copy(ini, ini + ".bak");
+            mDlgConfig.settings()->remove("tabs_list_v2");
+            mDlgConfig.settings()->sync();
         }
-        auto *item = new QStandardItem(c.caption);
-        item->setData(c.sess_id);
-        mTabModel.appendRow(item);
-        int id = mTabModel.rowCount() - 1;
-        auto *cw = addNewSession(std::move(c));
-        if(cw && !styleBa.isEmpty())
-            cw->setFromJsonStyle(styleBa);
-        //mCurrentContent[id] = c;
     }
-    if(firstSId >= 0){
-        loadItem(firstSId);
-    }
+
+    parseStyleBa(mDlgConfig.settings()->value("chat_style").toByteArray());
 
     mDlgConfig.loadSettings();
 }
 
 void MainWindow::saveSettings()
 {
-    QList<QVariant> tabs;
-    QByteArray styleBa;
-    for(const auto &kv: mChatWidgets){
-        auto *item = kv.second;
-        if(item){
-            tabs.append(QVariant::fromValue<Content>(item->content()));
-            if(styleBa.isEmpty())
-                styleBa = item->toJsonStyleBA();
-        }
-    }
-
-    mDlgConfig.settings()->setValue("chat_style", styleBa);
-
-    mDlgConfig.settings()->setValue("tabs_list_v2", tabs);
+    mDlgConfig.settings()->setValue("chat_style", styleBa());
 
     mDlgConfig.saveSettings();
     mDlgConfig.settings()->sync();
 }
 
+void MainWindow::parseStyleBa(const QByteArray &ba)
+{
+    const auto o = QJsonDocument::fromJson(ba).object();
+    if(o.isEmpty()) return;
+
+    auto getCol = [](const QJsonObject &j, const char *key, const QColor &def){
+        const auto c = QColor(j[QLatin1String(key)].toString());
+        return c.isValid() ? c : def;
+    };
+    auto getStyle = [&](const QJsonObject &j)-> Style{
+        Style s;
+        s.background = getCol(j, "background", s.background);
+        s.textColor  = getCol(j, "textColor",  s.textColor);
+        s.bold   = j["bold"].toBool();
+        s.italic = j["italic"].toBool();
+        return s;
+    };
+
+    if(o.contains("user_style")){
+        mUserStyle      = getStyle(o["user_style"].toObject());
+        mReasoningStyle = getStyle(o["reasoning_style"].toObject());
+        mContentStyle   = getStyle(o["content_style"].toObject());
+    }
+    if(o.contains("background")){
+        const auto c = QColor(o["background"].toString());
+        if(c.isValid()) mBg = c;
+    }
+}
+
+QByteArray MainWindow::styleBa() const
+{
+    auto toJson = [](const Style &s){
+        QJsonObject o;
+        o["bold"] = s.bold;
+        o["italic"] = s.italic;
+        o["textColor"] = s.textColor.name();
+        o["background"] = s.background.name();
+        return o;
+    };
+    QJsonObject obj;
+    obj["user_style"] = toJson(mUserStyle);
+    obj["reasoning_style"] = toJson(mReasoningStyle);
+    obj["content_style"] = toJson(mContentStyle);
+    obj["background"] = mBg.name();
+    return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+}
+
 void MainWindow::updateTabs()
 {
-    if(mTabModel.rowCount() == 0){
-        auto name = "New Session";
-        Content c = getNewContent(name);
-        const int64_t sid = c.sess_id;
-        auto *item = new QStandardItem(name);
-        item->setData(sid);
-        mTabModel.appendRow(item);
-        auto index = mTabModel.indexFromItem(mTabModel.item(0));
-        ui->lvTabs->setCurrentIndex(index);
-        addNewSession(std::move(c));
-        mCurrentSessionId = sid;
+    if(mStore->empty()){
+        const int64_t id = mStore->addSession("New Session");
+        ui->lvTabs->setCurrentIndex(mStore->index(0, 0));
+        loadItem(id);
     }else{
-        auto *item = mTabModel.item(0, 0);
-        ui->lvTabs->setCurrentIndex(mTabModel.index(0, 0));
-        loadItem(item->data().toLongLong());
+        int row = mStore->rowOf(mStore->lastActive());
+        if(row < 0) row = 0;
+        ui->lvTabs->setCurrentIndex(mStore->index(row, 0));
+        loadItem(mStore->idAtRow(row));
     }
 }
 
 void MainWindow::loadItem(int64_t sessId)
 {
-    if(mChatWidgets.count(sessId) == 0){
-        return;
-    }
-    auto *item = mChatWidgets.at(sessId);
-    if(!item) return;
-    int id = ui->swChats->indexOf(item);
-    if(id < 0) return;
-    ui->swChats->setCurrentIndex(id);
-    qDebug() << "sessId" << sessId;
-    auto context = item->content().context;
-    mWorker->setContext(context);
-    mCurrentSessionId = sessId;
+    auto *cw = ensurePage(sessId);
+    if(!cw) return;
 
-    // Content &data = item->content();
-    // if(mWorker && !data.empty()){
-    //     mWorker->swapMessages(data.context);
-    //     //mTextEdit->document()->setHtml(data.content);
-    //     //mTextEdit->setHtml(data.toHtml());
-    //     item->chat().setFromJson(data.json);
-    // }
+    ui->swChats->setCurrentIndex(ui->swChats->indexOf(cw));
+    activateWorkerContext(sessId);
+    mCurrentSessionId = sessId;
+    mStore->setLastActive(sessId);
+    freeOtherPages(sessId);
 }
 
 void MainWindow::makeToolButton(QWidget *widget,
@@ -478,63 +528,39 @@ void MainWindow::makeToolButton(QWidget *widget,
 
 void MainWindow::setUserStyle(const Style &s)
 {
-    for(auto& v: mChatWidgets){
-        v.second->setUserStyle(s);
-    }
+    mUserStyle = s;
+    for(auto it = mPages.cbegin(); it != mPages.cend(); ++it)
+        it.value()->setUserStyle(s);
 }
 
-Style MainWindow::userStyle() const
-{
-    for(auto& v: mChatWidgets){
-        return v.second->userStyle();
-    }
-    return {};
-}
+Style MainWindow::userStyle() const { return mUserStyle; }
 
 void MainWindow::setReasoningStyle(const Style &s)
 {
-    for(auto& v: mChatWidgets){
-        v.second->setReasoningStyle(s);
-    }
+    mReasoningStyle = s;
+    for(auto it = mPages.cbegin(); it != mPages.cend(); ++it)
+        it.value()->setReasoningStyle(s);
 }
 
-Style MainWindow::reasoningStyle() const
-{
-    for(auto& v: mChatWidgets){
-        return v.second->reasoningStyle();
-    }
-    return {};
-}
+Style MainWindow::reasoningStyle() const { return mReasoningStyle; }
 
 void MainWindow::setContentStyle(const Style &s)
 {
-    for(auto& v: mChatWidgets){
-        v.second->setContentStyle(s);
-    }
+    mContentStyle = s;
+    for(auto it = mPages.cbegin(); it != mPages.cend(); ++it)
+        it.value()->setContentStyle(s);
 }
 
-Style MainWindow::contentStyle() const
-{
-    for(auto& v: mChatWidgets){
-        return v.second->contentStyle();
-    }
-    return {};
-}
+Style MainWindow::contentStyle() const { return mContentStyle; }
 
 void MainWindow::setBackgroundColor(QColor c)
 {
-    for(auto& v: mChatWidgets){
-        v.second->setBackgroundColor(c);
-    }
+    mBg = c;
+    for(auto it = mPages.cbegin(); it != mPages.cend(); ++it)
+        it.value()->setBackgroundColor(c);
 }
 
-QColor MainWindow::backgroundColor() const
-{
-    for(auto& v: mChatWidgets){
-        return v.second->backgroundColor();
-    }
-    return Qt::darkGray;
-}
+QColor MainWindow::backgroundColor() const { return mBg; }
 
 void MainWindow::on_tbtConfig_clicked()
 {
@@ -544,37 +570,32 @@ void MainWindow::on_tbtConfig_clicked()
 void MainWindow::on_pbNewSession_clicked()
 {
     DialogSession dlg;
-    if(dlg.exec()){
-        auto name = dlg.sessionName();
-        auto *item = new QStandardItem(name);
-        Content c = getNewContent(name);
-        mCurrentSessionId = c.sess_id;
-        item->setData(mCurrentSessionId);
-        mTabModel.appendRow(item);
-        int row = mTabModel.rowCount() - 1;
-        ui->lvTabs->setCurrentIndex(mTabModel.index(row, 0));
-        addNewSession(std::move(c));
-        // while generating: don't touch worker, context is synced in onGenerationFinished
-        if(mWorker && !mWorker->isGen())
-            QMetaObject::invokeMethod(mWorker.get(), "clearMessage", Qt::QueuedConnection);
-        saveSettings();
-    }
+    if(!dlg.exec()) return;
+
+    const int64_t sessId = mStore->addSession(dlg.sessionName());
+    ui->lvTabs->setCurrentIndex(mStore->index(mStore->rowCount() - 1, 0));
+
+    mCurrentSessionId = sessId;
+    mStore->setLastActive(sessId);
+    auto *cw = ensurePage(sessId);
+    if(cw)
+        ui->swChats->setCurrentIndex(ui->swChats->indexOf(cw));
+
+    // while generating: don't touch worker, context is synced in onGenerationFinished
+    if(!mWorker || !mWorker->isGen())
+        activateWorkerContext(sessId);
 }
 
 void MainWindow::on_lvTabs_doubleClicked(const QModelIndex &index)
 {
-    auto *item = mTabModel.itemFromIndex(index);
-    if(!item) return;
+    if(!index.isValid()) return;
 
-    const int64_t sessId = item->data().toLongLong();
-    DialogSession dlg(item->text());
+    const int64_t sessId = index.data(SessionStore::IdRole).toLongLong();
+    DialogSession dlg(index.data().toString());
     if(dlg.exec()){
-        auto name = dlg.sessionName();
-        item->setText(name);
-        auto it = mChatWidgets.find(sessId);
-        if(it != mChatWidgets.end() && it->second)
-            it->second->content().caption = name;
-        saveSettings();
+        mStore->renameSession(sessId, dlg.sessionName());
+        if(auto it = mPages.find(sessId); it != mPages.end() && it.value())
+            it.value()->content().caption = dlg.sessionName();
     }
 }
 
@@ -582,72 +603,57 @@ void MainWindow::onCloseItemRequested(const QModelIndex &index)
 {
     if(!index.isValid()) return;
 
-    const int64_t wId = index.data().toLongLong();
-    QTimer::singleShot(10, [this, wId](){
-        int row = -1;
-        for(int i = 0; i < mTabModel.rowCount(); ++i){
-            if(mTabModel.item(i)->data().toLongLong() == wId){
-                row = i;
-                break;
-            }
-        }
-        if(row < 0 || mChatWidgets.count(wId) == 0) return;
+    const int64_t sessId = index.data(SessionStore::IdRole).toLongLong();
+    QTimer::singleShot(10, [this, sessId](){
+        const int row = mStore->rowOf(sessId);
+        if(row < 0) return;
 
         if(mWorker && mWorker->isGen()){
             onSendStatus("Still working. wait...", false);
             return;
         }
 
-        const bool isCurrent = ui->lvTabs->currentIndex().row() == row;
-        if(isCurrent && mTabModel.rowCount() <= 1){
+        const bool isCurrent = (mCurrentSessionId == sessId);
+        if(isCurrent && mStore->rowCount() <= 1){
             onSendStatus("At least one session", false);
             return;
         }
 
         int nextRow = -1;
         if(isCurrent)
-            nextRow = (row + 1 < mTabModel.rowCount()) ? row + 1 : row - 1;
+            nextRow = (row + 1 < mStore->rowCount()) ? row + 1 : row - 1;
 
-        auto *cw = mChatWidgets.at(wId);
-        mChatWidgets.erase(wId);
-        ui->swChats->removeWidget(cw);
-        delete cw;
-        mTabModel.removeRow(row);
+        mStore->removeSession(sessId);
+        freePage(sessId);
 
         if(isCurrent && nextRow >= 0){
-            auto *nextItem = mTabModel.item(nextRow);
-            if(nextItem){
-                ui->lvTabs->setCurrentIndex(mTabModel.index(nextRow, 0));
-                loadItem(nextItem->data().toLongLong());
-            }
+            ui->lvTabs->setCurrentIndex(mStore->index(nextRow, 0));
+            loadItem(mStore->idAtRow(nextRow));
         }
-        saveSettings();
     });
 }
 
-ChatWidget* MainWindow::addNewSession(Content &&c)
+ChatWidget* MainWindow::ensurePage(int64_t sessId)
 {
-    const Style us = userStyle();
-    const Style rs = reasoningStyle();
-    const Style cs = contentStyle();
-    const QColor bg = backgroundColor();
+    if(auto it = mPages.constFind(sessId); it != mPages.constEnd())
+        return it.value();
+    if(mStore->rowOf(sessId) < 0)
+        return nullptr;
 
-    auto sessId = c.sess_id;
     auto *cw = new ChatWidget();
-    cw->setUserStyle(us);
-    cw->setReasoningStyle(rs);
-    cw->setContentStyle(cs);
-    cw->setBackgroundColor(bg);
-    mChatWidgets[sessId] = cw;
-    mChatWidgets[sessId]->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    auto *w = mChatWidgets.at(sessId);
-    w->addContent(std::move(c));
-    auto id = ui->swChats->addWidget(w);
-    w->setIndexW(id);
-    ui->swChats->setCurrentIndex(id);
-    //mTabModel.item(sessId)->setData(sessId);
+    cw->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    cw->addContent(contentFromStore(sessId));
+    cw->setUserStyle(mUserStyle);
+    cw->setReasoningStyle(mReasoningStyle);
+    cw->setContentStyle(mContentStyle);
+    cw->setBackgroundColor(mBg);
 
-    connect(cw, &ChatWidget::clearContent, this, [this](int64_t sessId){
+    const auto pageId = ui->swChats->addWidget(cw);
+    cw->setIndexW(pageId);
+
+    connect(cw, &ChatWidget::clearContent, this, [this, sessId](){
+        mStore->saveView(sessId, {});
+        mStore->saveContext(sessId, {});
         if(mCurrentSessionId != sessId || !mWorker) return;
         if(mWorker->isGen()){
             onSendStatus("Still working. wait...", false);
@@ -656,62 +662,102 @@ ChatWidget* MainWindow::addNewSession(Content &&c)
         QMetaObject::invokeMethod(mWorker.get(), "clearMessage", Qt::QueuedConnection);
     });
 
+    mPages.insert(sessId, cw);
     return cw;
 }
 
-Content MainWindow::getNewContent(const QString &capt, const QByteArray &json_messages)
+void MainWindow::freePage(int64_t sessId)
+{
+    auto it = mPages.find(sessId);
+    if(it == mPages.end()) return;
+    auto *cw = it.value();
+    mPages.erase(it);
+    ui->swChats->removeWidget(cw);
+    delete cw;
+}
+
+void MainWindow::freeOtherPages(int64_t keepId)
+{
+    const bool gen = mWorker && mWorker->isGen();
+    for(auto it = mPages.begin(); it != mPages.end(); ){ 
+        if(it.key() != keepId && !(gen && it.key() == mSessionId)){
+            auto *cw = it.value();
+            it = mPages.erase(it);
+            ui->swChats->removeWidget(cw);
+            delete cw;
+        }else{
+            ++it;
+        }
+    }
+}
+
+void MainWindow::activateWorkerContext(int64_t sessId)
+{
+    if(!mWorker) return;
+    mWorker->setContext(fromStored(mStore->context(sessId)));
+}
+
+Content MainWindow::contentFromStore(int64_t sessId) const
 {
     Content c;
-    c.sess_id = QDateTime::currentMSecsSinceEpoch() + (int64_t)rand();
-    c.caption = capt;
-    c.json = json_messages;
+    c.sess_id = sessId;
+    c.caption = mStore->captionAtRow(mStore->rowOf(sessId));
+    c.json = mStore->viewJson(sessId);
+    c.context = fromStored(mStore->context(sessId));
     return c;
 }
 
 void MainWindow::on_lvTabs_clicked(const QModelIndex &index)
 {
-    auto *item = mTabModel.itemFromIndex(index);
-    if(item){
-        auto sessId = item->data().toLongLong();
-        if(sessId != mCurrentSessionId){
-            if(mWorker && mWorker->isGen()){
-                onSendStatus("Still working. wait...", false);
-                return;
-            }
-            loadItem(sessId);
-        }
+    if(!index.isValid()) return;
+
+    const int64_t sessId = index.data(SessionStore::IdRole).toLongLong();
+    if(sessId == mCurrentSessionId) return;
+
+    if(mWorker && mWorker->isGen()){
+        onSendStatus("Still working. wait...", false);
+        // keep the selection in sync with the session actually shown
+        const int row = mStore->rowOf(mCurrentSessionId);
+        if(row >= 0)
+            ui->lvTabs->setCurrentIndex(mStore->index(row, 0));
+        return;
     }
+    loadItem(sessId);
 }
 
 void MainWindow::onSendReasoning(QString text)
 {
-    if(!mChatWidgets.count(mSessionId)) return;
-    auto *item = mChatWidgets.at(mSessionId);
-    if(item) item->onSendReasoning(text);
+    auto it = mPages.find(mSessionId);
+    if(it != mPages.end() && it.value()) it.value()->onSendReasoning(text);
 }
 
 void MainWindow::onSendContent(QString text)
 {
-    if(!mChatWidgets.count(mSessionId)) return;
-    auto *item = mChatWidgets.at(mSessionId);
-    if(item) item->onSendContent(text);
+    auto it = mPages.find(mSessionId);
+    if(it != mPages.end() && it.value()) it.value()->onSendContent(text);
 }
 
 void MainWindow::onGenerationFinished()
 {
-    if(!mChatWidgets.count(mSessionId)) return;
-    auto *item = mChatWidgets.at(mSessionId);
-    if(item){
+    const auto it = mPages.constFind(mSessionId);
+    if(it != mPages.constEnd() && it.value()){
+        auto *item = it.value();
+        item->setClearEnabled(true);
         // skip the context sync if it was replaced mid-generation (epoch mismatch)
         if(mWorker->contextEpoch() == mSendEpoch)
             item->content().context = mWorker->context();
         item->generationFinished();
-        saveSettings();
+
+        SessionData d;
+        d.id = mSessionId;
+        d.caption = item->content().caption;
+        d.view = item->content().json;
+        d.context = toStored(item->content().context);
+        mStore->saveSession(d);
     }
     // new session created during generation: load its own (empty) context;
     // if a queued generation is already running, its generateFinished retries this
-    if(mCurrentSessionId != mSessionId && mChatWidgets.count(mCurrentSessionId) &&
-       !mWorker->isGen())
+    if(mCurrentSessionId != mSessionId && !mWorker->isGen())
         loadItem(mCurrentSessionId);
 }
 
@@ -726,12 +772,12 @@ void MainWindow::on_pbClearAll_clicked()
                              "Delete all sessions?") != QMessageBox::Yes)
         return;
 
-    for(auto &kv: mChatWidgets){
-        ui->swChats->removeWidget(kv.second);
-        delete kv.second;
+    for(auto it = mPages.begin(); it != mPages.end(); ++it){
+        ui->swChats->removeWidget(it.value());
+        delete it.value();
     }
-    mChatWidgets.clear();
-    mTabModel.clear();
+    mPages.clear();
+    mStore->clearAll();
     mCurrentSessionId = {};
     mSessionId = {};
 
@@ -739,7 +785,6 @@ void MainWindow::on_pbClearAll_clicked()
         QMetaObject::invokeMethod(mWorker.get(), "clearMessage", Qt::QueuedConnection);
 
     updateTabs();
-    saveSettings();
 }
 
 void MainWindow::on_actionUser_Style_triggered()

@@ -17,6 +17,7 @@ ChatWidget::ChatWidget(QWidget *parent)
     tbt->setText("🧹");
     tbt->setToolTip("Clear");
     tbt->setFixedSize(24, 24);
+    mClearBtn = tbt;
 
     connect(tbt, &QToolButton::clicked, this, [this](){
         mChatView.clearContent();
@@ -113,6 +114,12 @@ void ChatWidget::generationFinished()
     mChatView.finalize(mChatContentId);
     mChatContentId = mChatReasoningId = -1;
     mContent.json = mChatView.toJsonBA();
+}
+
+void ChatWidget::setClearEnabled(bool enabled)
+{
+    if(mClearBtn)
+        mClearBtn->setEnabled(enabled);
 }
 
 void ChatWidget::onSendReasoning(QString text)

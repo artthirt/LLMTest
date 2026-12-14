@@ -4,11 +4,12 @@
 #include <QMainWindow>
 #include <QSettings>
 #include <QTimer>
-#include <QStandardItemModel>
+#include <QHash>
 
 #include "chatwidget.h"
 #include "dialogconfig.h"
 #include "circularprogress.h"
+#include "sessionstore.h"
 
 class LlamaWorker;
 
@@ -72,10 +73,13 @@ protected:
 
 private:
     Ui::MainWindow *ui;
-    QStandardItemModel mTabModel;
     DialogConfig mDlgConfig;
-    //std::map<int, Content> mCurrentContent;
-    std::map<int64_t, ChatWidget*> mChatWidgets;
+    std::unique_ptr<SessionStore> mStore;
+    QHash<int64_t, ChatWidget*> mPages;   // lazily materialized chat pages
+    Style mUserStyle;
+    Style mReasoningStyle;
+    Style mContentStyle;
+    QColor mBg{Qt::darkGray};
     CircularProgress mContextIndicator;
     int64_t mCurrentSessionId{};
     int64_t mSessionId{};
@@ -97,9 +101,14 @@ private:
     void updateTabs();
 
     void loadItem(int64_t sessId);
-    ChatWidget* addNewSession(Content &&c);
+    ChatWidget* ensurePage(int64_t sessId);
+    void freePage(int64_t sessId);
+    void freeOtherPages(int64_t keepId);
+    void activateWorkerContext(int64_t sessId);
+    Content contentFromStore(int64_t sessId) const;
 
-    Content getNewContent(const QString& capt, const QByteArray& json_messages = {});
+    void parseStyleBa(const QByteArray &ba);
+    QByteArray styleBa() const;
 
     void makeToolButton(QWidget *widget,
                         const QString &text,
