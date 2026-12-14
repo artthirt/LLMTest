@@ -62,6 +62,7 @@ LlamaWorker::~LlamaWorker()
     stopGenerate();
     quit();
     wait();
+    llama_backend_free();
 }
 
 float LlamaWorker::contextProgress() const
@@ -98,6 +99,7 @@ std::map<QString, ggml_backend_dev_t> LlamaWorker::getDevicesIdByName() const
 
 void LlamaWorker::swapContext(std::vector<common_chat_msg> &messages)
 {
+    std::lock_guard<std::mutex> lk(mMsgMutex);
     std::swap(mMessages, messages);
 }
 
@@ -254,7 +256,6 @@ void LlamaWorker::releaseModel()
 void LlamaWorker::clearMessage()
 {
     std::lock_guard<std::mutex> lk(mMsgMutex);
-    mPrevLen = {};
     mMessages = {};
     mPreviousFormatted.clear();
     qDebug() << "Clear Messages";
@@ -271,7 +272,7 @@ void LlamaWorker::addNewMessage(QString system_prompt, QString user)
     }
 
     {
-        if(mIsGen.load() || !mUserQueue.empty()){
+        if(mIsGen.load()){
             if(!user.isEmpty())
                 mUserQueue.push({system_prompt, user});
             QTimer::singleShot(1000, [this](){
@@ -280,6 +281,9 @@ void LlamaWorker::addNewMessage(QString system_prompt, QString user)
             return;
         }
 
+        // FIFO: enqueue the current message first, then take the oldest one
+        if(!user.isEmpty())
+            mUserQueue.push({system_prompt, user});
         if(!mUserQueue.empty()){
             auto [s, u] = mUserQueue.front();
             mUserQueue.pop();
@@ -293,19 +297,22 @@ void LlamaWorker::addNewMessage(QString system_prompt, QString user)
     mIsGen.exchange(true);
     mStop.exchange(false);
 
-    if(!system_prompt.isEmpty() && mMessages.empty()){
+    {
+        std::lock_guard<std::mutex> lk(mMsgMutex);
+        if(!system_prompt.isEmpty() && mMessages.empty()){
+            common_chat_msg msg;
+            msg.role = "system";
+            msg.content = system_prompt.toStdString();
+            mMessages.push_back(std::move(msg));
+        }
+
         common_chat_msg msg;
-        msg.role = "system";
-        msg.content = system_prompt.toStdString();
+        msg.role = "user";
+        msg.content = user.toStdString();
         mMessages.push_back(std::move(msg));
+
+        inputs.messages = mMessages;
     }
-
-    common_chat_msg msg;
-    msg.role = "user";
-    msg.content = user.toStdString();
-    mMessages.push_back(std::move(msg));
-
-    inputs.messages = mMessages;
     inputs.add_generation_prompt = true;
     inputs.use_jinja = true;
     inputs.enable_thinking = mUseThinking;
@@ -330,39 +337,46 @@ void LlamaWorker::addNewMessage(QString system_prompt, QString user)
     mSyntax.parser = params.parser;
     mSyntax.generation_prompt = common_chat_input_tokenize(mVocab, params.generation_prompt);
 
-    auto previous_size = mPreviousFormatted.size();
-    if(previous_size > formatted.size() ||
-        formatted.compare(0, previous_size, mPreviousFormatted) != 0)
+    std::string prompt;
     {
-        llama_memory_clear(llama_get_memory(mCtx), true);
-        previous_size = 0;
+        // reuse KV cache only if the new prompt extends the previous one;
+        // otherwise (cleared context / session switch / template change) start fresh
+        std::lock_guard<std::mutex> lk(mMsgMutex);
+        size_t previous_size = mPreviousFormatted.size();
+        if(previous_size == 0 || previous_size > formatted.size() ||
+            formatted.compare(0, previous_size, mPreviousFormatted) != 0)
+        {
+            llama_memory_clear(llama_get_memory(mCtx), true);
+            previous_size = 0;
+        }
+        prompt = formatted.substr(previous_size);
     }
-
-    std::string prompt = formatted.substr(previous_size);
 
     auto response = generate(prompt);
 
-    if(!response.empty()){
-        common_chat_msg assistant{};
-        assistant.role = "assistant";
-        assistant.content = response;
-        mMessages.push_back(std::move(assistant));
-    }
+    {
+        std::lock_guard<std::mutex> lk(mMsgMutex);
+        if(!response.empty()){
+            common_chat_msg assistant{};
+            assistant.role = "assistant";
+            assistant.content = response;
+            mMessages.push_back(std::move(assistant));
+        }
 
-    common_chat_templates_inputs history_inputs;
-    history_inputs.messages = mMessages;
-    history_inputs.use_jinja = true;
-    history_inputs.enable_thinking = mUseThinking;
+        common_chat_templates_inputs history_inputs;
+        history_inputs.messages = mMessages;
+        history_inputs.use_jinja = true;
+        history_inputs.enable_thinking = mUseThinking;
 
-    try{
-        mPreviousFormatted = common_chat_templates_apply(mChatTemplates.get(), history_inputs).prompt.str();
-    }catch(const std::exception &e){
-        emit sendStatus(QString("Failed to format conversation history %1")
-                            .arg(QString::fromLatin1(e.what())), false);
-        mIsGen.exchange(false);
-        emit generateFinished();
-        return;
-
+        try{
+            mPreviousFormatted = common_chat_templates_apply(mChatTemplates.get(), history_inputs).prompt.str();
+        }catch(const std::exception &e){
+            emit sendStatus(QString("Failed to format conversation history %1")
+                                .arg(QString::fromLatin1(e.what())), false);
+            mIsGen.exchange(false);
+            emit generateFinished();
+            return;
+        }
     }
 
     mIsGen.exchange(false);
@@ -393,8 +407,6 @@ std::string LlamaWorker::generate(const std::string prompt)
     QElapsedTimer token_timer, timeout;
     token_timer.start();
 
-    //auto is_first = llama_memory_seq_pos_max(llama_get_memory(mCtx), 0) == -1;
-
     llama_token n_cur;
 
     if(!stage_prefill(prompt, n_cur)){
@@ -421,18 +433,16 @@ std::string LlamaWorker::generate(const std::string prompt)
         llama_sampler_accept(mSmpl, new_token);
 
         char buf[256];
-        std::string piece;
         const int n = llama_token_to_piece(mVocab, new_token, buf, sizeof(buf), 0, true);
         if(n < 0){
             qWarning("need more n");
         }else{
             genInput.append(std::string(buf, n), new_token);
-        }
-
-        piece = hold.append(buf, n);
-        if(!piece.empty()){
-            emit sendPiece(QString::fromStdString(piece));
-            response += piece;
+            piece = hold.append(buf, n);
+            if(!piece.empty()){
+                emit sendPiece(QString::fromStdString(piece));
+                response += piece;
+            }
         }
         if(timeout.elapsed() > 100){
             timeout.restart();
@@ -472,10 +482,6 @@ std::string LlamaWorker::generate(const std::string prompt)
 
     generationResult(genInput, false);
 
-    if(mStop.load()){
-        emit stopGenerated();
-    }
-
     emit sendMessage(QString::fromStdString(response));
     emit stopGenerated();
 
@@ -497,7 +503,8 @@ bool LlamaWorker::stage_prefill(const std::string& prompt, llama_token& n_prompt
     n_prompt_total = {};
 
     std::vector<llama_token> prompt_tokens(n_prompt_tokens);
-    llama_pos n_past{};
+    // continue positions after tokens already in KV memory (-1 when empty)
+    llama_pos n_past = llama_memory_seq_pos_max(llama_get_memory(mCtx), 0) + 1;
     int prompt_offset = 0;
     int n_batch = mParams.n_batch;
 

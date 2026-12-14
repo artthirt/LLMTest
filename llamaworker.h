@@ -188,7 +188,7 @@ protected:
 
 private:
     Params mParams;
-    bool mIsLoading{};
+    std::atomic_bool mIsLoading{};
     llama_model *mModel{};
     llama_context *mCtx{};
     bool mUseThinking{true};
@@ -196,8 +196,7 @@ private:
     common_chat_parser_params mSyntax;
     std::vector<common_chat_msg> mMessages;
     std::string mPreviousFormatted;
-    int mPrevLen{};
-    bool mIsError{};
+    std::atomic_bool mIsError{};
     const llama_vocab *mVocab{};
     llama_sampler *mSmpl{};
     llama_batch mBatch{};
@@ -206,7 +205,7 @@ private:
     mutable std::mutex mMsgMutex;
     float mPrefillSpeed{};
     float mGenSpeed{};
-    float mContextProgress{};
+    std::atomic<float> mContextProgress{0.f};
     std::queue< std::tuple<QString, QString> > mUserQueue;
 
     std::string generate(const std::string prompt);
