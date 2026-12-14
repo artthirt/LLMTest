@@ -22,7 +22,7 @@ public:
         const QModelIndex &index) override;
 
 signals:
-    void closeRequested(const QModelIndex &index);
+    void menuRequested(const QModelIndex &index, const QPoint &globalPos);
 
 private:
     QModelIndex mHoveredIndex{};

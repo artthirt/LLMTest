@@ -99,6 +99,7 @@ private:
     void loadItem(int64_t sessId);
     void clearSession(int64_t sessId);
     void promptRenameSession(const QModelIndex &index);
+    void showSessionMenu(const QModelIndex &index, const QPoint &globalPos);
     ChatWidget* ensurePage(int64_t sessId);
     void freePage(int64_t sessId);
     void freeOtherPages(int64_t keepId);

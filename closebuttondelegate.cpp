@@ -42,8 +42,15 @@ void CloseButtonDelegate::paint(QPainter *painter, const QStyleOptionViewItem &o
 
     painter->drawRoundedRect(buttonRect, 4, 4);
 
-    painter->setPen(Qt::white);
-    painter->drawText(buttonRect, Qt::AlignCenter, "✕");
+    // kebab dots (painted, no font dependency)
+    QColor dotCol = Qt::white;
+    if(!hovered) dotCol.setAlpha(150);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(dotCol);
+    const qreal cx = buttonRect.center().x();
+    const qreal cy = buttonRect.center().y();
+    for(qreal dy : {-5.0, 0.0, 5.0})
+        painter->drawEllipse(QPointF(cx, cy + dy), 1.6, 1.6);
 
     painter->restore();
 }
@@ -60,7 +67,11 @@ bool CloseButtonDelegate::editorEvent(QEvent *event, QAbstractItemModel *model,
             closeButtonRect(option).contains(
                 mouseEvent->position().toPoint()))
         {
-            emit closeRequested(index);
+            QRect r = closeButtonRect(option);
+            QPoint gpos = view
+                ? view->viewport()->mapToGlobal(QPoint(r.center().x(), r.bottom() + 2))
+                : mouseEvent->globalPosition().toPoint();
+            emit menuRequested(index, gpos);
             return true;
         }
     }
@@ -96,19 +107,6 @@ bool CloseButtonDelegate::editorEvent(QEvent *event, QAbstractItemModel *model,
         return false;
     }
 
-    if (event->type() == QEvent::MouseButtonRelease)
-    {
-        auto *mouseEvent = static_cast<QMouseEvent *>(event);
-
-        if (mouseEvent->button() == Qt::LeftButton &&
-            closeButtonRect(option).contains(
-                mouseEvent->position().toPoint()))
-        {
-            emit closeRequested(index);
-            return true;
-        }
-    }
-
     return false;
 }
 
@@ -116,7 +114,7 @@ bool CloseButtonDelegate::helpEvent(QHelpEvent *event, QAbstractItemView *view, 
 {
     if (closeButtonRect(option).contains(event->pos()))
     {
-        QToolTip::showText(event->globalPos(), tr("Close"), view);
+        QToolTip::showText(event->globalPos(), tr("Session menu"), view);
         return true;
     }
 

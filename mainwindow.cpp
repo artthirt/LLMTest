@@ -205,23 +205,13 @@ MainWindow::MainWindow(QWidget *parent)
     auto *delegate = new CloseButtonDelegate(ui->lvTabs);
     ui->lvTabs->setItemDelegate(delegate);
 
-    connect(delegate, &CloseButtonDelegate::closeRequested, this, &MainWindow::onCloseItemRequested);
+    connect(delegate, &CloseButtonDelegate::menuRequested, this, &MainWindow::showSessionMenu);
 
     ui->lvTabs->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(ui->lvTabs, &QListView::customContextMenuRequested, this, [this](const QPoint &pos){
         const QModelIndex idx = ui->lvTabs->indexAt(pos);
         if(!idx.isValid()) return;
-
-        QMenu menu(this);
-        QAction *aRename = menu.addAction("Rename...");
-        menu.addSeparator();
-        QAction *aClear = menu.addAction("Clear conversation");
-        QAction *aClose = menu.addAction("Close");
-
-        const QAction *sel = menu.exec(ui->lvTabs->viewport()->mapToGlobal(pos));
-        if(sel == aRename)         promptRenameSession(idx);
-        else if(sel == aClear)     clearSession(idx.data(SessionStore::IdRole).toLongLong());
-        else if(sel == aClose)     onCloseItemRequested(idx);
+        showSessionMenu(idx, ui->lvTabs->viewport()->mapToGlobal(pos));
     });
 
     ui->gridLayout->addWidget(&mContextIndicator, 1, 2);
@@ -532,6 +522,20 @@ void MainWindow::on_pbNewSession_clicked()
 void MainWindow::on_lvTabs_doubleClicked(const QModelIndex &index)
 {
     promptRenameSession(index);
+}
+
+void MainWindow::showSessionMenu(const QModelIndex &index, const QPoint &globalPos)
+{
+    QMenu menu(this);
+    QAction *aRename = menu.addAction("Rename...");
+    menu.addSeparator();
+    QAction *aClear = menu.addAction("Clear conversation");
+    QAction *aClose = menu.addAction("Close");
+
+    const QAction *sel = menu.exec(globalPos);
+    if(sel == aRename)         promptRenameSession(index);
+    else if(sel == aClear)     clearSession(index.data(SessionStore::IdRole).toLongLong());
+    else if(sel == aClose)     onCloseItemRequested(index);
 }
 
 void MainWindow::promptRenameSession(const QModelIndex &index)
