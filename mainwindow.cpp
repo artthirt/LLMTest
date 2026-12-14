@@ -89,6 +89,7 @@ MainWindow::MainWindow(QWidget *parent)
         ui->cbWeights->addItems(ws);
         int id = ui->cbWeights->findText(w);
         ui->cbWeights->setCurrentIndex(id);
+        DialogConfig::refreshWeightsStatus(ui->cbWeights);
     });
 
     mWorker.reset(new LlamaWorker);
@@ -291,6 +292,10 @@ void MainWindow::on_pbLoad_clicked()
     LlamaWorker::Params params = mDlgConfig.params();
 
     QString modelpath = ui->cbWeights->currentText();
+    if(modelpath.isEmpty() || !QFileInfo::exists(modelpath)){
+        onSendStatus("Model file not found: " + modelpath, false);
+        return;
+    }
 
     onSendStatus("Model loading...", true);
     mIsLoading = true;
@@ -501,6 +506,7 @@ QColor MainWindow::backgroundColor() const { return mBg; }
 
 void MainWindow::on_tbtConfig_clicked()
 {
+    mDlgConfig.refreshModelStatus();
     mDlgConfig.show();
 }
 

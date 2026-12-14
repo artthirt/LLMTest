@@ -7,6 +7,11 @@
 #include <QClipboard>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QComboBox>
+#include <QPainter>
+#include <QPixmap>
+#include <QIcon>
+#include <QMessageBox>
 
 ////////////
 ResizeEventFilter::ResizeEventFilter(QObject *parent, std::function<void ()> callback)
@@ -22,6 +27,20 @@ bool ResizeEventFilter::eventFilter(QObject *obj, QEvent *event)
 
     return QObject::eventFilter(obj, event);
 }
+
+namespace {
+QIcon statusDot(const QString &color)
+{
+    QPixmap pm(12, 12);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QColor(color).darker(150));
+    p.setBrush(QColor(color));
+    p.drawEllipse(1, 1, 9, 9);
+    return QIcon(pm);
+}
+} // namespace
 
 ////////////////////////////////
 
@@ -134,6 +153,7 @@ void DialogConfig::loadSettings()
     auto weights = mSetts.value("weights").toStringList();
     auto weights_id = mSetts.value("weights_id").toInt();
     ui->cbWeights->addItems(weights);
+    refreshWeightsStatus(ui->cbWeights);
     QTimer::singleShot(0, [this, weights, weights_id](){
         emit sendWeights(ui->cbWeights->itemText(weights_id), weights);
     });
@@ -272,6 +292,7 @@ void DialogConfig::on_tbtSelect_clicked()
         ui->cbWeights->setCurrentText(path);
         if(ui->cbWeights->findText(path) < 0)
             ui->cbWeights->addItem(path);
+        refreshWeightsStatus(ui->cbWeights);
         QStringList items;
         for(int i = 0; i < ui->cbWeights->count(); ++i){
             items << ui->cbWeights->itemText(i);
@@ -279,6 +300,71 @@ void DialogConfig::on_tbtSelect_clicked()
         emit sendWeights(ui->cbWeights->currentText(), items);
 
     }
+    saveSettings();
+}
+
+void DialogConfig::refreshModelStatus()
+{
+    refreshWeightsStatus(ui->cbWeights);
+}
+
+void DialogConfig::refreshWeightsStatus(QComboBox *cb)
+{
+    static const QIcon okIcon  = statusDot("#4caf50");
+    static const QIcon badIcon = statusDot("#e53935");
+
+    for(int i = 0; i < cb->count(); ++i){
+        const QString path = cb->itemText(i);
+        QFileInfo fi(path);
+        if(!path.isEmpty() && fi.exists()){
+            cb->setItemData(i, okIcon, Qt::DecorationRole);
+            cb->setItemData(i,
+                QString("%1\n%2 MB").arg(path).arg(fi.size() / 1048576.0, 0, 'f', 1),
+                Qt::ToolTipRole);
+        }else{
+            cb->setItemData(i, badIcon, Qt::DecorationRole);
+            cb->setItemData(i,
+                path.isEmpty() ? QStringLiteral("empty entry")
+                               : QString("%1\nfile not found").arg(path),
+                Qt::ToolTipRole);
+        }
+    }
+}
+
+void DialogConfig::on_tbtCleanDead_clicked()
+{
+    QStringList dead;
+    for(int i = 0; i < ui->cbWeights->count(); ++i){
+        const QString p = ui->cbWeights->itemText(i);
+        if(!p.isEmpty() && !QFileInfo::exists(p))
+            dead << p;
+    }
+
+    if(dead.isEmpty()){
+        QMessageBox::information(this, "Model paths", "No dead paths found.");
+        return;
+    }
+
+    const auto ret = QMessageBox::question(this, "Remove dead paths",
+        QString("Remove %1 missing model path(s)?\n\n%2")
+            .arg(dead.count()).arg(dead.join("\n")),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if(ret != QMessageBox::Yes)
+        return;
+
+    for(const auto &p : dead){
+        const int idx = ui->cbWeights->findText(p);
+        if(idx >= 0)
+            ui->cbWeights->removeItem(idx);
+    }
+
+    refreshWeightsStatus(ui->cbWeights);
+
+    QStringList items;
+    for(int i = 0; i < ui->cbWeights->count(); ++i)
+        items << ui->cbWeights->itemText(i);
+    emit sendWeights(ui->cbWeights->currentText(), items);
+
     saveSettings();
 }
 

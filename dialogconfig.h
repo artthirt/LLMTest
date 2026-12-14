@@ -23,6 +23,7 @@ private:
 };
 
 class QPlainTextEdit;
+class QComboBox;
 
 class DialogConfig : public QDialog
 {
@@ -40,6 +41,9 @@ public:
     QString systemPrompt() const;
 
     QString modelPath() const;
+
+    void refreshModelStatus();
+    static void refreshWeightsStatus(QComboBox *cb);
 
     void loadSettings();
     void saveSettings();
@@ -61,6 +65,8 @@ private slots:
     void on_pbSavePreset_clicked();
 
     void on_tbRemovePreset_clicked();
+
+    void on_tbtCleanDead_clicked();
 
 private:
     Ui::DialogConfig *ui;
