@@ -24,6 +24,7 @@ set(PROJECT_SOURCES
     chatview.h chatview.cpp
     chatwidget.h chatwidget.cpp chatwidget.ui
     closebuttondelegate.h closebuttondelegate.cpp
+    sessionstore.h sessionstore.cpp
 )
 
 set(GGML_NATIVE ON CACHE BOOL "" FORCE)
