@@ -103,7 +103,9 @@ void LlamaWorker::swapContext(std::vector<common_chat_msg> &messages)
 
 void LlamaWorker::setContext(const std::vector<common_chat_msg> &messages)
 {
+    std::lock_guard<std::mutex> lk(mMsgMutex);
     mMessages = messages;
+    mPreviousFormatted.clear();
     qDebug() << "setContext";
     for(const auto &msg: mMessages){
         qDebug() << "  role:" << msg.role << ", length:" << msg.content.length();
@@ -251,11 +253,10 @@ void LlamaWorker::releaseModel()
 
 void LlamaWorker::clearMessage()
 {
-    // for(auto &msg: mMessages){
-    //     free(const_cast<char*>(msg.content));
-    // }
+    std::lock_guard<std::mutex> lk(mMsgMutex);
     mPrevLen = {};
     mMessages = {};
+    mPreviousFormatted.clear();
     qDebug() << "Clear Messages";
 }
 
@@ -317,6 +318,9 @@ void LlamaWorker::addNewMessage(QString system_prompt, QString user)
     }catch(const std::exception &e){
         emit sendStatus(QString("Failed to apply chat templates %1")
                             .arg(QString::fromLatin1(e.what())), false);
+        mIsGen.exchange(false);
+        emit generateFinished();
+        emit stopGenerated();
         return;
     }
 
@@ -355,11 +359,14 @@ void LlamaWorker::addNewMessage(QString system_prompt, QString user)
     }catch(const std::exception &e){
         emit sendStatus(QString("Failed to format conversation history %1")
                             .arg(QString::fromLatin1(e.what())), false);
+        mIsGen.exchange(false);
+        emit generateFinished();
         return;
 
     }
 
     mIsGen.exchange(false);
+    emit generateFinished();
 }
 
 void LlamaWorker::stopGenerate()
@@ -470,7 +477,6 @@ std::string LlamaWorker::generate(const std::string prompt)
     }
 
     emit sendMessage(QString::fromStdString(response));
-    emit generateFinished();
     emit stopGenerated();
 
     return response;

@@ -3,6 +3,7 @@
 
 #include <QToolButton>
 #include <QTimer>
+#include <QCoreApplication>
 #include <QClipboard>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -28,7 +29,8 @@ DialogConfig::DialogConfig(QWidget *parent)
     : QDialog(parent)
     , ui(new Ui::DialogConfig)
     //, mSetts("LLMTest", "LLMTest")
-    , mSetts("config_LLMTest.ini", QSettings::IniFormat)
+    , mSetts(QCoreApplication::applicationDirPath() + "/config_LLMTest.ini",
+             QSettings::IniFormat)
 {
     ui->setupUi(this);
 

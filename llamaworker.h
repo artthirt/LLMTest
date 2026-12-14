@@ -8,6 +8,7 @@
 #include <QDataStream>
 #include <llama.h>
 #include <atomic>
+#include <mutex>
 #include <QTextDocument>
 #include <QJsonObject>
 #include <qtextcursor.h>
@@ -153,7 +154,10 @@ public:
 
     void swapContext(std::vector<common_chat_msg> &messages);
     void setContext(const std::vector<common_chat_msg> &messages);
-    std::vector<common_chat_msg> context() const { return mMessages; }
+    std::vector<common_chat_msg> context() const {
+        std::lock_guard<std::mutex> lk(mMsgMutex);
+        return mMessages;
+    }
 
 signals:
     void loadingProgress(float);
@@ -199,6 +203,7 @@ private:
     llama_batch mBatch{};
     std::atomic_bool mStop;
     std::atomic_bool mIsGen;
+    mutable std::mutex mMsgMutex;
     float mPrefillSpeed{};
     float mGenSpeed{};
     float mContextProgress{};
