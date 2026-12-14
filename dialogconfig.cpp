@@ -86,6 +86,7 @@ void DialogConfig::setDevices(const QStringList &devices)
 {
     mDevices = devices;
     mDevsModel.clear();
+    ui->cbMainGPU->clear();
     for(int i = 0; i < mDevices.size(); i += 2){
         QStandardItem *col1 = new QStandardItem("");
         col1->setCheckable(true);
@@ -93,7 +94,11 @@ void DialogConfig::setDevices(const QStringList &devices)
         QStandardItem *col2 = new QStandardItem(mDevices[i + 1]);
         col2->setData(mDevices[i]);
         mDevsModel.appendRow({col1, col2});
+        ui->cbMainGPU->addItem(mDevices[i + 1], i / 2);
     }
+    int idx = mSetts.value("main_gpu", 0).toInt();
+    if(idx >= 0 && idx < ui->cbMainGPU->count())
+        ui->cbMainGPU->setCurrentIndex(idx);
 }
 
 QStringList DialogConfig::selectedDevices() const
@@ -126,13 +131,14 @@ QSettings *DialogConfig::settings()
 
 void DialogConfig::loadSettings()
 {
-    ui->cbWeights->setCurrentText(mSetts.value("path").toString());
     ui->sbGpuLayers->setValue(mSetts.value("gpu_layers", -1).toInt());
     ui->sbMaxContext->setValue(mSetts.value("max_context", 8192).toInt());
     ui->dsbTemp->setValue(mSetts.value("temp", 0.8).toDouble());
+    ui->dsbMinP->setValue(mSetts.value("min_p", 0.05).toDouble());
+    ui->sbSeed->setValue(mSetts.value("seed", -1).toInt());
+    ui->sbMaxToken->setValue(mSetts.value("max_token", 7000).toInt());
     ui->pteSystemPrompt->setPlainText(mSetts.value("system_prompt").toString());
     ui->chbThinking->setChecked(mSetts.value("thinking").toBool());
-    ui->sbMainGPU->setValue(mSetts.value("main_gpu", 0).toInt());
     ui->cbKVKey->setCurrentIndex(mSetts.value("kvkey", 0).toInt());
     ui->cbKVValue->setCurrentIndex(mSetts.value("kvval", 0).toInt());
     ui->leSplitted->setText(mSetts.value("splitting").toString());
@@ -146,16 +152,26 @@ void DialogConfig::loadSettings()
                 ui->cbPreset->addItem(lst[0].toString(), key);
             }
         }
-        on_cbPreset_currentIndexChanged(0);
     }
-    ui->cbPreset->setCurrentIndex(mSetts.value("system_prompt_index").toInt());
+    {
+        // restore selection without clobbering the saved system prompt
+        QSignalBlocker blocker(ui->cbPreset);
+        int idx = mSetts.value("system_prompt_index").toInt();
+        if(idx >= 0 && idx < ui->cbPreset->count())
+            ui->cbPreset->setCurrentIndex(idx);
+    }
 
     auto weights = mSetts.value("weights").toStringList();
     auto weights_id = mSetts.value("weights_id").toInt();
     ui->cbWeights->addItems(weights);
     refreshWeightsStatus(ui->cbWeights);
-    QTimer::singleShot(0, [this, weights, weights_id](){
-        emit sendWeights(ui->cbWeights->itemText(weights_id), weights);
+    int sel = weights_id;
+    if(sel < 0 || sel >= ui->cbWeights->count())
+        sel = ui->cbWeights->findText(mSetts.value("path").toString());
+    if(sel >= 0)
+        ui->cbWeights->setCurrentIndex(sel);
+    QTimer::singleShot(0, [this, weights](){
+        emit sendWeights(ui->cbWeights->currentText(), weights);
     });
 
     updateParams();
@@ -169,7 +185,11 @@ void DialogConfig::saveSettings()
     mSetts.setValue("temp", ui->dsbTemp->value());
     mSetts.setValue("system_prompt", ui->pteSystemPrompt->toPlainText());
     mSetts.setValue("thinking", ui->chbThinking->isChecked());
-    mSetts.setValue("main_gpu", ui->sbMainGPU->value());
+    auto mg = ui->cbMainGPU->currentData();
+    mSetts.setValue("main_gpu", mg.isValid() ? mg.toInt() : 0);
+    mSetts.setValue("seed", ui->sbSeed->value());
+    mSetts.setValue("min_p", ui->dsbMinP->value());
+    mSetts.setValue("max_token", ui->sbMaxToken->value());
     mSetts.setValue("kvkey", ui->cbKVKey->currentIndex());
     mSetts.setValue("kvval", ui->cbKVValue->currentIndex());
     mSetts.setValue("splitting", ui->leSplitted->text());
@@ -179,8 +199,6 @@ void DialogConfig::saveSettings()
 
     mSetts.setValue("system_prompt_presets", mSystemPromptPresets);
     mSetts.setValue("system_prompt_index", ui->cbPreset->currentIndex());
-
-    mSetts.setValue("presets", mSystemPromptPresets);
 
     QStringList items;
     for(int i = 0; i < ui->cbWeights->count(); ++i){
@@ -198,7 +216,11 @@ LlamaWorker::Params DialogConfig::updateParams() const
     Params.temp = ui->dsbTemp->value();
     Params.system_prompt = ui->pteSystemPrompt->toPlainText();
     Params.enable_thinking = ui->chbThinking->isChecked();
-    Params.main_gpu = ui->sbMainGPU->value();
+    auto mg = ui->cbMainGPU->currentData();
+    Params.main_gpu = mg.isValid() ? mg.toInt() : 0;
+    Params.seed = ui->sbSeed->value();
+    Params.min_p = float(ui->dsbMinP->value());
+    Params.maxtoken = ui->sbMaxToken->value();
     Params.type_k = KVCacheType.value(ui->cbKVKey->currentText());
     Params.type_v = KVCacheType.value(ui->cbKVValue->currentText());
     auto spl = ui->leSplitted->text().split(",");
@@ -289,9 +311,9 @@ void DialogConfig::on_tbtSelect_clicked()
     QString sdir = QFileInfo(path).absolutePath();
     path = QFileDialog::getOpenFileName(nullptr, "GGUF model", sdir, "*.gguf");
     if(!path.isEmpty()){
-        ui->cbWeights->setCurrentText(path);
         if(ui->cbWeights->findText(path) < 0)
             ui->cbWeights->addItem(path);
+        ui->cbWeights->setCurrentIndex(ui->cbWeights->findText(path));
         refreshWeightsStatus(ui->cbWeights);
         QStringList items;
         for(int i = 0; i < ui->cbWeights->count(); ++i){
@@ -409,6 +431,5 @@ void DialogConfig::on_tbRemovePreset_clicked()
         ui->cbPreset->removeItem(ui->cbPreset->currentIndex());
 
     }
-    on_cbPreset_currentIndexChanged(0);
 }
 

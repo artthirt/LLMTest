@@ -487,6 +487,10 @@ std::string LlamaWorker::generate(const std::string prompt)
             emit sendStatus("Context limit reached", false);
             break;
         }
+        if(mParams.maxtoken > 0 && tokens >= mParams.maxtoken){
+            emit sendStatus("Token limit reached", true);
+            break;
+        }
         llama_token new_token = llama_sampler_sample(mSmpl, mCtx, -1);
         if(llama_vocab_is_eog(mVocab, new_token)){
             break;
